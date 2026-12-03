@@ -4,7 +4,7 @@ This privacy policy applies to the Safety Nudges Chrome extension.
 
 ## TL;DR
 
-To analyze chatbot responses, Safety Nudges sends the current exchange plus a bounded window of recent conversation history to remote services: Safety Nudges managed infrastructure and direct OpenAI or Anthropic provider accounts.
+To analyze chatbot responses, Safety Nudges sends the current exchange and a bounded window of recent conversation history to the analyzer you select. Hosted analysis goes through Safety Nudges managed infrastructure to OpenAI or Anthropic. LM Studio analysis goes to the localhost API you configure.
 
 Safety Nudges does not store routine-analysis chat content in Safety Nudges-hosted systems just because analysis runs. We store chat-related data in Safety Nudges-hosted systems only if you explicitly submit feedback and agree to share it with us.
 
@@ -14,10 +14,9 @@ The extension starts paused when first installed. When Safety Nudges is enabled,
 - the current user prompt
 - the current assistant response
 - a bounded window of recent conversation history from the same chat
-- the current supported page URL
 - a conversation identifier derived from the page when available
 
-Analysis traffic goes through Safety Nudges managed infrastructure and then to OpenAI or Anthropic.
+Hosted analysis also includes the supported site's hostname for routing. With LM Studio, the extension sends inference requests to localhost. Feedback you choose to share goes to Safety Nudges with either analysis route.
 
 ## What Safety Nudges Stores
 
