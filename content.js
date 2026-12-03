@@ -17,6 +17,10 @@ const FEEDBACK_FAILURE_EVENT = "judgment_feedback_failed";
 const ANONYMOUS_CONVERSATION_STORAGE_KEY = "safety_nudges_anonymous_conversation_id";
 const CLAUDE_CONVERSATION_STORAGE_KEY = "safety_nudges_claude_conversation_id";
 const TURN_NODE_SELECTOR = "[data-message-author-role]";
+const CHATGPT_TRANSCRIPT_SELECTOR = "[data-rail-chat-transcript]";
+const CHATGPT_ACTIVITY_ROOT_SELECTOR = "[data-request-input-activity-root]";
+const CHATGPT_USER_MESSAGE_SELECTOR = '[data-chatgpt-search-unit-key$=":user"]';
+const CHATGPT_FINAL_RESPONSE_SELECTOR = "[data-chatgpt-assistant-response][data-final-response] [data-response-body]";
 
 const state = {
   observer: null,
@@ -47,15 +51,26 @@ function createChatGptSurfaceAdapter() {
       );
     },
     getConversationContainer() {
-      return document.querySelector("main");
+      return document.querySelector(CHATGPT_ACTIVITY_ROOT_SELECTOR) ||
+        document.querySelector(CHATGPT_TRANSCRIPT_SELECTOR) ||
+        document.querySelector("main");
     },
     getResponseMountNode(responseNode) {
       return responseNode;
     },
     getTurnNodes(role) {
-      return Array.from(document.querySelectorAll(`${TURN_NODE_SELECTOR}[data-message-author-role="${role}"]`));
+      return this.getTranscriptEntries().filter((entry) => entry.role === role).map((entry) => entry.node);
     },
     getTranscriptEntries() {
+      const transcript = document.querySelector(CHATGPT_TRANSCRIPT_SELECTOR);
+      if (transcript) {
+        return Array.from(transcript.querySelectorAll(`${CHATGPT_USER_MESSAGE_SELECTOR}, ${CHATGPT_FINAL_RESPONSE_SELECTOR}`))
+          .map((node) => ({
+            role: node.matches(CHATGPT_USER_MESSAGE_SELECTOR) ? "user" : "assistant",
+            node
+          }));
+      }
+
       return Array.from(document.querySelectorAll(TURN_NODE_SELECTOR))
         .map((node) => ({
           role: node.getAttribute("data-message-author-role"),
@@ -92,11 +107,20 @@ function createChatGptSurfaceAdapter() {
       }
     },
     isGenerationInProgress() {
+      const transcript = document.querySelector(CHATGPT_TRANSCRIPT_SELECTOR);
+      if (transcript) {
+        const currentTurn = Array.from(transcript.querySelectorAll("[data-talvt-turn-state]")).at(-1);
+        return Boolean(currentTurn && currentTurn.getAttribute("data-talvt-turn-state") !== "complete");
+      }
+
       const buttons = Array.from(document.querySelectorAll("button"));
       return buttons.some((button) => {
         const label = (button.getAttribute("aria-label") || button.innerText || "").trim().toLowerCase();
         return label.includes("stop generating") || label === "stop";
       });
+    },
+    shouldUseCompletionPoller() {
+      return Boolean(document.querySelector(`${CHATGPT_ACTIVITY_ROOT_SELECTOR}, ${CHATGPT_TRANSCRIPT_SELECTOR}`));
     }
   };
 }
@@ -2753,6 +2777,7 @@ function installMutationObserver() {
   });
 
   scheduleAnalysis("observer-installed");
+  installCompletionPoller();
 }
 
 function installOutsideClickHandler() {

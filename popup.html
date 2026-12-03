@@ -301,7 +301,7 @@
     <div class="shell">
       <div class="intro">
         <h1>Safety Nudges</h1>
-        <p>Safety Nudges audits chatbot conversations in real time by using an external LLM to screen for common problems. Available on <code>chatgpt.com</code> and <code>claude.ai</code>.</p>
+        <p>Safety Nudges checks chatbot conversations for common problems on <code>chatgpt.com</code> and <code>claude.ai</code>.</p>
       </div>
 
       <div id="onboarding-screen" class="screen" hidden>
@@ -309,6 +309,7 @@
           <h2>Choose setup</h2>
           <p class="muted">Use the Safety Nudges activation code from your onboarding email.</p>
           <button id="choose-basic-setup" class="choice-button" type="button">Use activation code</button>
+          <button id="choose-lm-studio" class="choice-button" type="button">Use LM Studio</button>
         </div>
         <button id="open-data-use-onboarding" class="text-link" type="button">Learn about data use</button>
       </div>
@@ -334,10 +335,33 @@
         <button id="open-data-use-basic" class="text-link" type="button">Learn about data use</button>
       </div>
 
+      <div id="lm-studio-screen" class="screen" hidden>
+        <div class="header-row">
+          <h2>LM Studio</h2>
+          <button id="back-from-lm-studio" class="back-button" type="button">Back</button>
+        </div>
+        <form id="lm-studio-form" class="card stack">
+          <p class="tiny">Start the local server in LM Studio’s Developer tab and load a downloaded model. Copy its API model identifier below.</p>
+          <div class="field">
+            <label for="lm-studio-url">Local API URL</label>
+            <input id="lm-studio-url" type="url" required spellcheck="false">
+          </div>
+          <div class="field">
+            <label for="lm-studio-model">Model identifier</label>
+            <input id="lm-studio-model" type="text" required spellcheck="false">
+          </div>
+          <p class="tiny">Analysis goes to the local server. Feedback you choose to share goes to Safety Nudges.</p>
+          <button id="save-lm-studio" class="action-button" type="submit">Test and use LM Studio</button>
+          <p id="lm-studio-status" class="status-line" role="status" hidden></p>
+        </form>
+        <button id="use-hosted-analysis" class="text-link" type="button" hidden>Switch to hosted analysis</button>
+      </div>
+
       <div id="main-screen" class="screen" hidden>
         <div class="card stack">
           <div class="stack">
             <h2>Analysis route</h2>
+            <p id="lm-studio-active-model" class="tiny" hidden></p>
             <div id="provider-group" class="provider-group">
               <label class="provider-option" for="provider-complementary">
                 <input id="provider-complementary" type="radio" name="provider-selection" value="complementary">
@@ -380,6 +404,7 @@
           </div>
         </div>
 
+        <button id="open-lm-studio-settings" class="text-link" type="button">LM Studio settings</button>
         <button id="open-advanced-settings" class="text-link" type="button">Settings</button>
         <button id="open-data-use-main" class="text-link" type="button">Learn about data use</button>
       </div>
@@ -390,7 +415,7 @@
           <button id="close-advanced-settings" class="back-button" type="button">Back</button>
         </div>
 
-        <div class="card stack">
+        <div id="managed-settings" class="card stack">
           <div class="screen-title">
             <h2>Safety Nudges activation code</h2>
             <p class="tiny">Use this only to create or replace the managed session. The raw activation email and code are not kept locally after exchange.</p>
@@ -410,7 +435,7 @@
           <div id="activity-log">Loading activity...</div>
         </div>
 
-        <div class="card stack">
+        <div id="managed-test-settings" class="card stack">
           <button id="advanced-test-connection" class="action-button secondary" type="button">Test connection</button>
           <p id="advanced-connection-status" class="status-line" data-tone="muted">No advanced connection test run yet.</p>
         </div>
@@ -424,7 +449,7 @@
           <button id="close-data-use" class="back-button" type="button">Back</button>
         </div>
 
-        <p id="data-use-description" class="data-use-copy">When Safety Nudges is on, it sends the current exchange plus a bounded window of recent conversation history through Safety Nudges managed infrastructure to OpenAI or Anthropic for analysis. Feedback is optional, and chat history only reaches the Safety Nudges database if you explicitly submit feedback and opt in to share it. If you are in a pilot study, a pseudonymous ID may also be attached to your feedback.</p>
+        <p id="data-use-description" class="data-use-copy"></p>
       </div>
     </div>
     <script src="tagging_prompt.js"></script>

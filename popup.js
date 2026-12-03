@@ -15,7 +15,9 @@ const DEFAULT_CONFIG = {
   managedFeedbackParticipantId: "",
   managedProviderProjectId: "",
   managedModelPolicy: null,
-  directModel: ""
+  directModel: "",
+  lmStudioUrl: "http://127.0.0.1:1234/v1",
+  lmStudioModel: ""
 };
 const STATIC_DIRECT_MODEL_POLICY = {
   catalog_version: "2026-05-08-direct",
@@ -39,6 +41,15 @@ const onboardingScreenNode = document.getElementById("onboarding-screen");
 const basicSetupScreenNode = document.getElementById("basic-setup-screen");
 const mainScreenNode = document.getElementById("main-screen");
 const advancedScreenNode = document.getElementById("advanced-screen");
+const lmStudioScreenNode = document.getElementById("lm-studio-screen");
+const lmStudioForm = document.getElementById("lm-studio-form");
+const lmStudioUrlNode = document.getElementById("lm-studio-url");
+const lmStudioModelNode = document.getElementById("lm-studio-model");
+const lmStudioStatusNode = document.getElementById("lm-studio-status");
+const lmStudioActiveModelNode = document.getElementById("lm-studio-active-model");
+const saveLmStudioButton = document.getElementById("save-lm-studio");
+const backFromLmStudioButton = document.getElementById("back-from-lm-studio");
+const useHostedAnalysisButton = document.getElementById("use-hosted-analysis");
 const dataUseScreenNode = document.getElementById("data-use-screen");
 const chooseBasicSetupButton = document.getElementById("choose-basic-setup");
 const chooseAdvancedSetupButton = document.getElementById("choose-advanced-setup");
@@ -73,7 +84,7 @@ const advancedConnectionStatusNode = document.getElementById("advanced-connectio
 const advancedAnalysisDisclosureNode = document.getElementById("advanced-analysis-disclosure");
 const dataUseDescriptionNode = document.getElementById("data-use-description");
 const STATIC_DATA_USE_DESCRIPTION =
-  "When Safety Nudges is on, it sends the current exchange plus a bounded window of recent conversation history through Safety Nudges managed infrastructure to OpenAI or Anthropic for analysis. Feedback is optional, and chat history only reaches the Safety Nudges database if you explicitly submit feedback and opt in to share it. If you are in a pilot study, a pseudonymous ID may also be attached to your feedback.";
+  "Safety Nudges sends the current exchange and a bounded window of recent conversation history to your chosen analyzer. Hosted analysis goes through Safety Nudges to OpenAI or Anthropic. LM Studio analysis goes to the local server. Safety Nudges stores chat history if you submit feedback and agree to share it. A pseudonymous participant ID may be attached to pilot feedback.";
 
 const state = {
   config: { ...DEFAULT_CONFIG },
@@ -389,10 +400,23 @@ function render() {
 
   const onboardingComplete = Boolean(state.config.onboardingComplete);
   const onboardingVisible = !onboardingComplete && state.screen === "onboarding";
-  const basicSetupVisible = !onboardingComplete && state.screen === "basic-setup";
+  const basicSetupVisible = state.screen === "basic-setup";
   const mainVisible = onboardingComplete && state.screen === "main";
   const advancedVisible = onboardingComplete && state.screen === "advanced";
   const dataUseVisible = state.screen === "data-use";
+  const lmStudioActive = state.config.setupMode === "lm-studio";
+  lmStudioScreenNode.hidden = state.screen !== "lm-studio";
+  useHostedAnalysisButton.hidden = !lmStudioActive;
+  useHostedAnalysisButton.disabled = state.isTestingConnection;
+  backFromLmStudioButton.disabled = state.isTestingConnection;
+  saveLmStudioButton.disabled = state.isTestingConnection;
+  lmStudioUrlNode.disabled = state.isTestingConnection;
+  lmStudioModelNode.disabled = state.isTestingConnection;
+  lmStudioActiveModelNode.hidden = !lmStudioActive;
+  lmStudioActiveModelNode.textContent = lmStudioActive ? `LM Studio · ${state.config.lmStudioModel}` : "";
+  document.getElementById("provider-group").hidden = lmStudioActive;
+  document.getElementById("managed-settings").hidden = lmStudioActive;
+  document.getElementById("managed-test-settings").hidden = lmStudioActive;
 
   if (onboardingScreenNode) {
     onboardingScreenNode.hidden = !onboardingVisible;
@@ -554,13 +578,71 @@ function openOnboardingScreen() {
 }
 
 function openBasicSetupScreen() {
-  state.config = {
-    ...state.config,
-    setupMode: "basic"
-  };
   state.previousScreen = state.screen;
   state.screen = "basic-setup";
   render();
+}
+
+function openLmStudioScreen() {
+  lmStudioUrlNode.value = state.config.lmStudioUrl;
+  lmStudioModelNode.value = state.config.lmStudioModel;
+  lmStudioStatusNode.hidden = true;
+  state.screen = "lm-studio";
+  render();
+}
+
+function setLmStudioStatus(message, tone) {
+  lmStudioStatusNode.textContent = message;
+  lmStudioStatusNode.dataset.tone = tone;
+  lmStudioStatusNode.hidden = false;
+}
+
+async function saveLmStudioSettings(event) {
+  event.preventDefault();
+  const previousConfig = state.config;
+  const config = {
+    ...buildConfigPatch(),
+    setupMode: "lm-studio",
+    lmStudioUrl: lmStudioUrlNode.value.trim(),
+    lmStudioModel: lmStudioModelNode.value.trim(),
+    onboardingComplete: true
+  };
+  state.isTestingConnection = true;
+  setLmStudioStatus("Testing the local model…", "muted");
+  render();
+  try {
+    const { response, runtimeError } = await sendConnectionTestRequest(config);
+    if (runtimeError || !response || !response.ok) {
+      throw new Error(runtimeError || response?.error || "Could not test the local model.");
+    }
+    await saveConfig(config);
+    setConnectionStatus("The local model returned a valid analysis.", "success");
+    state.screen = "main";
+    refreshRuntimeStatus();
+  } catch (error) {
+    state.config = previousConfig;
+    setLmStudioStatus(error instanceof Error ? error.message : "Could not save LM Studio settings.", "error");
+  } finally {
+    state.isTestingConnection = false;
+    render();
+  }
+}
+
+async function useHostedAnalysis() {
+  if (!state.config.managedRefreshToken) {
+    openBasicSetupScreen();
+    return;
+  }
+  const previousConfig = state.config;
+  try {
+    await saveConfig({ setupMode: "basic" });
+    setConnectionStatus("Hosted analysis selected.", "muted");
+    openMainScreen();
+  } catch (error) {
+    state.config = previousConfig;
+    setLmStudioStatus(error.message, "error");
+    render();
+  }
 }
 
 function openDataUseScreen() {
@@ -893,8 +975,26 @@ if (chooseAdvancedSetupButton) {
 }
 
 if (backToOnboardingButton) {
-  backToOnboardingButton.addEventListener("click", openOnboardingScreen);
+  backToOnboardingButton.addEventListener("click", () => {
+    if (state.config.setupMode === "lm-studio") {
+      openLmStudioScreen();
+    } else {
+      openOnboardingScreen();
+    }
+  });
 }
+
+document.getElementById("choose-lm-studio").addEventListener("click", openLmStudioScreen);
+document.getElementById("open-lm-studio-settings").addEventListener("click", openLmStudioScreen);
+lmStudioForm.addEventListener("submit", saveLmStudioSettings);
+useHostedAnalysisButton.addEventListener("click", useHostedAnalysis);
+backFromLmStudioButton.addEventListener("click", () => {
+  if (state.config.onboardingComplete) {
+    openMainScreen();
+  } else {
+    openOnboardingScreen();
+  }
+});
 
 if (completeBasicSetupButton) {
   completeBasicSetupButton.addEventListener("click", completeBasicSetup);

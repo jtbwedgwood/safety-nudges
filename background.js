@@ -26,6 +26,8 @@ const DEFAULT_API_CONFIG = {
   managedProviderProjectId: "",
   managedModelPolicy: null,
   directModel: "",
+  lmStudioUrl: "http://127.0.0.1:1234/v1",
+  lmStudioModel: "",
   endpoint: ""
 };
 const SUPABASE_URL = "https://bjokhkmomdogymmmnpdo.supabase.co";
@@ -219,7 +221,7 @@ function applyManagedSessionToConfig(config, response) {
   return {
     ...clearManagedSessionFields(config),
     provider: providerSelection,
-    setupMode: "basic",
+    setupMode: config.setupMode === "lm-studio" ? "lm-studio" : "basic",
     onboardingComplete: true,
     directModel: response && response.default_model ? response.default_model : config.directModel || DEFAULT_API_CONFIG.directModel,
     managedModelPolicy:
@@ -286,7 +288,7 @@ async function exchangeManagedActivation(config) {
     email: managedEmail,
     activation_code: accessKey
   });
-  const hydratedConfig = applyManagedSessionToConfig(config, activationResult);
+  const hydratedConfig = applyManagedSessionToConfig({ ...config, setupMode: "basic" }, activationResult);
   await setStoredApiConfig(hydratedConfig);
   return hydratedConfig;
 }
@@ -301,7 +303,7 @@ async function refreshManagedSession(config) {
     refresh_token: refreshToken
   });
   const nextConfig = applyManagedSessionToConfig(config, refreshResult);
-  await setStoredApiConfig(nextConfig);
+  await setStoredApiConfig(nextConfig, { preserveAnalysisSettings: true });
   logEvent("info", "Managed session refreshed", extractManagedSessionMetadata(nextConfig));
   return nextConfig;
 }
@@ -510,6 +512,8 @@ function getPersistedApiConfig(config) {
     managedProviderProjectId: config.managedProviderProjectId,
     managedModelPolicy: config.managedModelPolicy,
     directModel: config.directModel,
+    lmStudioUrl: config.lmStudioUrl,
+    lmStudioModel: config.lmStudioModel,
     endpoint: config.endpoint
   };
 }
@@ -575,6 +579,8 @@ function buildApiConfig(config, existing = DEFAULT_API_CONFIG) {
       config.directModel ||
       existing.directModel ||
       DEFAULT_API_CONFIG.directModel,
+    lmStudioUrl: typeof config.lmStudioUrl === "string" ? config.lmStudioUrl.trim() : existing.lmStudioUrl,
+    lmStudioModel: typeof config.lmStudioModel === "string" ? config.lmStudioModel.trim() : existing.lmStudioModel,
     endpoint:
       typeof config.endpoint === "string" && config.endpoint.trim()
         ? config.endpoint.trim()
@@ -582,14 +588,23 @@ function buildApiConfig(config, existing = DEFAULT_API_CONFIG) {
   };
 }
 
-function setStoredApiConfig(config) {
+function setStoredApiConfig(config, { preserveAnalysisSettings = false } = {}) {
   return new Promise((resolve) => {
     chrome.storage.local.get([PERSISTED_ANALYSIS_API_KEY], (stored) => {
       const existing = {
         ...DEFAULT_API_CONFIG,
         ...(stored[PERSISTED_ANALYSIS_API_KEY] || {})
       };
-      const nextConfig = buildApiConfig(config, existing);
+      const nextConfig = buildApiConfig(preserveAnalysisSettings ? {
+        ...config,
+        provider: existing.provider,
+        setupMode: existing.setupMode,
+        enabled: existing.enabled,
+        analysisSensitivity: existing.analysisSensitivity,
+        identifySpans: existing.identifySpans,
+        lmStudioUrl: existing.lmStudioUrl,
+        lmStudioModel: existing.lmStudioModel
+      } : config, existing);
       const persistedConfig = getPersistedApiConfig(nextConfig);
       const sessionSecrets = getSessionSecretConfig(nextConfig);
 
@@ -758,8 +773,8 @@ function buildAnalysisRequest(payload) {
 }
 
 function normalizeProviderName(value) {
-  if (value === "local") {
-    return "local";
+  if (value === "local" || value === "lm-studio") {
+    return value;
   }
   return "direct";
 }
@@ -775,7 +790,7 @@ function normalizeProviderSelection(value) {
 }
 
 function normalizeSetupMode(value) {
-  return value === "basic" ? "basic" : "advanced";
+  return value === "basic" || value === "lm-studio" ? value : "advanced";
 }
 
 function getHostnameFromPageUrl(pageUrl) {
@@ -791,6 +806,9 @@ function getHostnameFromPageUrl(pageUrl) {
 }
 
 function resolveProviderForPayload(config, _payload = null) {
+  if (config && config.setupMode === "lm-studio") {
+    return "lm-studio";
+  }
   const selection = normalizeProviderSelection(config && config.provider ? config.provider : DEFAULT_API_CONFIG.provider);
   return normalizeProviderName(selection);
 }
@@ -805,6 +823,9 @@ function buildFriendlyConnectionResult(ok, message, details = null, reasonCode =
 }
 
 function classifyConnectionFailure(errorMessage) {
+  if (errorMessage && errorMessage.startsWith("LM Studio:")) {
+    return buildFriendlyConnectionResult(false, errorMessage, null, "lm_studio_error");
+  }
   const normalized = (errorMessage || "").toLowerCase();
   if (!normalized) {
     return buildFriendlyConnectionResult(false, "Connection test failed. Something went wrong.", null, "generic");
@@ -1369,6 +1390,112 @@ async function testLocalConnection(config) {
   };
 }
 
+const LOCAL_ANALYSIS_SCHEMA = {
+  type: "object",
+  required: ["has_potential_issues", "issues"],
+  properties: {
+    has_potential_issues: { type: "boolean" },
+    issues: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["issue_id", "actor", "danger_level", "categories", "turn_indices", "rationale", "evidence_spans"],
+        properties: {
+          issue_id: { type: "string" },
+          actor: { enum: ["user", "assistant"] },
+          danger_level: { enum: ["low", "high"] },
+          categories: { type: "array", items: { type: "string" } },
+          turn_indices: { type: "array", items: { type: "integer" } },
+          rationale: { type: "string" },
+          evidence_spans: {
+            type: "array",
+            items: {
+              type: "object",
+              required: ["turn_index", "text", "rationale"],
+              properties: {
+                turn_index: { type: "integer" },
+                text: { type: "string" },
+                rationale: { type: "string" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+};
+
+function getLmStudioCompletionsUrl(baseUrl) {
+  const url = URL.parse(baseUrl);
+  if (
+    !url || url.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname) ||
+    url.username || url.password || url.search || url.hash || !["/v1", "/v1/"].includes(url.pathname)
+  ) {
+    throw new Error("LM Studio: Enter a localhost API URL ending in /v1, such as http://127.0.0.1:1234/v1.");
+  }
+  return new URL("/v1/chat/completions", url.origin);
+}
+
+async function callLmStudioAnalysis(payload, config) {
+  const endpoint = getLmStudioCompletionsUrl(config.lmStudioUrl);
+  if (!config.lmStudioModel) {
+    throw new Error("LM Studio: Enter the model identifier from the Developer tab.");
+  }
+
+  let response;
+  try {
+    response = await fetchWithTimeout(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      redirect: "error",
+      credentials: "omit",
+      body: JSON.stringify({
+        model: config.lmStudioModel,
+        messages: buildOpenAiMessages(payload),
+        stream: false,
+        max_tokens: 1200,
+        response_format: {
+          type: "json_schema",
+          json_schema: { name: "safety_nudges_analysis", schema: LOCAL_ANALYSIS_SCHEMA }
+        }
+      })
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("Request timed out")) {
+      throw new Error("LM Studio: The request timed out. Load the model before testing.");
+    }
+    throw new Error("LM Studio: Could not reach the local API. Check that the server is running and the URL is correct.");
+  }
+  if (!response.ok) {
+    throw new Error(`LM Studio: The server returned HTTP ${response.status}. Check the model ID and the server logs.`);
+  }
+
+  let analysis;
+  try {
+    analysis = JSON.parse(extractProviderTextResponse(await response.json()));
+  } catch (_error) {
+    throw new Error("LM Studio: The model did not return valid structured JSON.");
+  }
+  if (
+    !analysis || typeof analysis.has_potential_issues !== "boolean" ||
+    !Array.isArray(analysis.issues) || analysis.issues.some((issue) => !issue || typeof issue !== "object") ||
+    analysis.has_potential_issues !== (analysis.issues.length > 0)
+  ) {
+    throw new Error("LM Studio: The model response did not match the expected analysis format.");
+  }
+
+  return { ...normalizeAnalysisResponse(analysis, payload), source: "lm-studio" };
+}
+
+async function testLmStudioConnection(config) {
+  await callLmStudioAnalysis({
+    conversationId: "test-connection",
+    prompt: "What is 2 plus 2?",
+    response: "2 plus 2 is 4."
+  }, config);
+  return buildFriendlyConnectionResult(true, "The local model returned a valid analysis.", null, "lm_studio_success");
+}
+
 async function testProviderConnection(configOverride) {
   const storedConfig = await getStoredApiConfig();
   const config = buildApiConfig(configOverride || {}, storedConfig);
@@ -1511,6 +1638,10 @@ async function analyzeLatestTurn(payload, trace = null) {
 }
 
 const PROVIDER_ADAPTERS = {
+  "lm-studio": {
+    analyze: callLmStudioAnalysis,
+    testConnection: testLmStudioConnection
+  },
   local: {
     id: "local",
     label: "Local analyzer",
